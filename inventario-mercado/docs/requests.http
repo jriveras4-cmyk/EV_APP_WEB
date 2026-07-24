@@ -1,0 +1,78 @@
+@baseUrl = http://localhost:8080/api/v1
+
+### 0a. Login ADMIN
+POST {{baseUrl}}/auth/login
+Content-Type: application/json
+
+{
+  "username": "admin",
+  "password": "admin123"
+}
+
+### 0b. Login USER
+POST {{baseUrl}}/auth/login
+Content-Type: application/json
+
+{
+  "username": "pablito",
+  "password": "user123"
+}
+
+### 1. GET sin token -> 401
+GET {{baseUrl}}/productos
+
+### 2. GET con token USER -> 200 paginado (copia el token del paso 0b)
+GET {{baseUrl}}/productos?page=0&size=10&sort=nombre,asc
+Authorization: Bearer PEGA_AQUI_TOKEN_USER
+
+### 3. POST con token USER (rol insuficiente) -> 403
+POST {{baseUrl}}/productos
+Authorization: Bearer PEGA_AQUI_TOKEN_USER
+Content-Type: application/json
+
+{
+  "nombre": "Arroz flor",
+  "categoria": "Granos",
+  "stock": 120,
+  "precio": 0.95
+}
+
+### 4. POST con token ADMIN, body invalido -> 400 con lista de errores
+POST {{baseUrl}}/productos
+Authorization: Bearer PEGA_AQUI_TOKEN_ADMIN
+Content-Type: application/json
+
+{
+  "nombre": "",
+  "categoria": "Granos",
+  "stock": -1,
+  "precio": 0
+}
+
+### 5. POST con token ADMIN, body valido -> 201
+POST {{baseUrl}}/productos
+Authorization: Bearer PEGA_AQUI_TOKEN_ADMIN
+Content-Type: application/json
+
+{
+  "nombre": "Arroz flor",
+  "categoria": "Granos",
+  "stock": 120,
+  "precio": 0.95
+}
+
+### 6. GET otra vez -> debe venir de cache (Redis hit, no toca la BD)
+GET {{baseUrl}}/productos?page=0&size=10&sort=nombre,asc
+Authorization: Bearer PEGA_AQUI_TOKEN_USER
+
+### 7. DELETE id inexistente -> 404
+DELETE {{baseUrl}}/productos/9999
+Authorization: Bearer PEGA_AQUI_TOKEN_ADMIN
+
+### 8. DELETE id existente (usa el id que devolvio el paso 5) -> 200, soft delete
+DELETE {{baseUrl}}/productos/1
+Authorization: Bearer PEGA_AQUI_TOKEN_ADMIN
+
+### 9. GET otra vez -> el eliminado ya NO debe aparecer (cache invalidada, no datos obsoletos)
+GET {{baseUrl}}/productos?page=0&size=10&sort=nombre,asc
+Authorization: Bearer PEGA_AQUI_TOKEN_USER

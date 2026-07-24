@@ -1,0 +1,133 @@
+\documentclass[a4paper,11pt]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[spanish]{babel}
+\usepackage[T1]{fontenc}
+\usepackage{geometry}
+\usepackage{hyperref}
+\usepackage{listings}
+\usepackage{xcolor}
+\geometry{margin=2.5cm}
+
+\lstset{
+  basicstyle=\ttfamily\small,
+  breaklines=true,
+  frame=single,
+  backgroundcolor=\color{gray!10}
+}
+
+\title{Sistema de gesti\'on de inventario del Mercado Municipal de Quevedo \\
+\large Informe t\'ecnico -- Examen Parcial, Aplicaciones Web}
+\author{Michael Xavier Fajardo Montes \\ Universidad T\'ecnica Estatal de Quevedo}
+\date{24 de julio de 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Este informe describe el dise\~no e implementaci\'on de un servicio web REST con Spring Boot 3
+para la gesti\'on de inventario del Mercado Municipal de Quevedo. El servicio expone
+recursos de \texttt{Producto} bajo un contrato JSON uniforme, aplica borrado l\'ogico,
+integra el patr\'on cache-aside con Redis \cite{kleppmann2017} y protege sus operaciones
+mediante autenticaci\'on y autorizaci\'on basadas en JSON Web Token \cite{jwt2015}.
+\end{abstract}
+
+\section{Introducci\'on}
+El Municipio de Quevedo requiere digitalizar el control de productos de su mercado central.
+Este documento describe las decisiones de dise\~no tomadas para satisfacer los cinco
+requisitos funcionales exigidos: listado paginado, creaci\'on validada, eliminaci\'on
+l\'ogica, cache-aside con Redis y seguridad con JWT.
+
+\section{Arquitectura por capas}
+El proyecto sigue una arquitectura por capas limpia \cite{martin2017,richards2020}:
+\begin{itemize}
+  \item \textbf{Controlador} (\texttt{ProductoController}, \texttt{AuthController}): delgado,
+        solo recibe la petici\'on HTTP, delega en el servicio y traduce la respuesta.
+  \item \textbf{Servicio} (\texttt{ProductoService}): concentra las reglas de negocio
+        (paginaci\'on, cache-aside, soft delete).
+  \item \textbf{Repositorio} (\texttt{ProductoRepository}, \texttt{UsuarioRepository}):
+        \'unico punto de acceso a datos, mediante Spring Data JPA \cite{walls2022}.
+\end{itemize}
+
+\section{Modelo de datos}
+La entidad \texttt{Producto} se mapea seg\'un el DDL siguiente:
+
+\begin{lstlisting}
+CREATE TABLE productos (
+    id BIGSERIAL PRIMARY KEY,
+    nombre VARCHAR(100) NOT NULL,
+    categoria VARCHAR(50) NOT NULL,
+    stock INTEGER NOT NULL CHECK (stock >= 0),
+    precio DECIMAL(10,2) NOT NULL CHECK (precio >= 0.01),
+    activo BOOLEAN NOT NULL DEFAULT TRUE,
+    creado_en TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+\end{lstlisting}
+
+Las restricciones \texttt{CHECK} se validan a nivel de base de datos como
+\'ultima l\'inea de defensa, complementando la validaci\'on en el DTO de entrada.
+
+\section{Contrato de respuesta uniforme}
+Todas las respuestas del servicio comparten la envoltura
+\texttt{\{success, data, message, meta\}}. El campo \texttt{meta} contiene la
+informaci\'on de paginaci\'on (\texttt{page}, \texttt{size}, \texttt{totalElements},
+\texttt{totalPages}) y es \texttt{null} en operaciones que no paginan. Los errores de
+validaci\'on siguen un esquema inspirado en Problem Details for HTTP APIs
+\cite{problemdetails2016}, devolviendo un arreglo \texttt{errors} con el campo y el
+mensaje asociado.
+
+\section{Endpoint GET paginado}
+El endpoint \texttt{GET /api/v1/productos} recibe un objeto \texttt{Pageable}
+(\texttt{page}, \texttt{size}, \texttt{sort}) resuelto autom\'aticamente por Spring
+Data JPA \cite{fielding2000}, y consulta \'unicamente los productos con
+\texttt{activo = true}.
+
+\section{Endpoint POST con validaci\'on en servidor}
+El DTO \texttt{ProductoRequestDTO} usa \texttt{@NotBlank} en \texttt{nombre} y
+\texttt{categoria}, \texttt{@Min(0)} en \texttt{stock} y \texttt{@DecimalMin("0.01")}
+en \texttt{precio}. Un \texttt{@RestControllerAdvice} centraliza la captura de
+\texttt{MethodArgumentNotValidException} y construye la lista de errores por campo,
+devolviendo \texttt{HTTP 400}. La validaci\'on de cliente es una ayuda de UX; el
+servidor es la \'unica fuente de verdad.
+
+\section{Endpoint DELETE con soft delete}
+El borrado es siempre l\'ogico: se localiza el producto por \texttt{id}, y si no
+existe se lanza \texttt{ResourceNotFoundException}, traducida por el
+\texttt{@RestControllerAdvice} a \texttt{HTTP 404} con un mensaje descriptivo. Si
+existe, se fija \texttt{activo = false} y se persiste; nunca se ejecuta un
+\texttt{DELETE} f\'isico sobre la fila.
+
+\section{Cache-aside con Redis}
+El m\'etodo de listado se anota con \texttt{@Cacheable(value = "productos", key = ...)}:
+en un \emph{cache hit} Redis responde sin tocar PostgreSQL; en un \emph{cache miss} se
+consulta la base y el resultado se almacena en Redis con un TTL de 5 minutos. Los
+m\'etodos de creaci\'on y eliminaci\'on se anotan con
+\texttt{@CacheEvict(value = "productos", allEntries = true)} para invalidar el
+namespace completo y evitar servir datos obsoletos tras una escritura
+\cite{kleppmann2017}.
+
+\section{Seguridad con JWT}
+Se implementa un filtro (\texttt{JwtAuthFilter}) que valida el token \texttt{Bearer}
+en cada petici\'on \cite{jwt2015}. \texttt{GET /api/v1/productos} exige
+\texttt{ROLE\_USER}; \texttt{POST} y \texttt{DELETE} exigen \texttt{ROLE\_ADMIN}. El
+\texttt{AuthenticationEntryPoint} responde \texttt{401} ante ausencia o invalidez del
+token, y el \texttt{AccessDeniedHandler} responde \texttt{403} ante un token v\'alido
+con rol insuficiente \cite{owasp2021}. El secreto de firma nunca se versiona: se
+inyecta por variable de entorno \texttt{JWT\_SECRET} desde \texttt{.env}, ausente del
+repositorio y listado en \texttt{.gitignore}.
+
+\section{Reproducibilidad}
+El repositorio incluye \texttt{docker-compose.yml} que levanta la aplicaci\'on,
+PostgreSQL y Redis con un solo comando (\texttt{docker compose up -d --build}). Las
+migraciones Flyway crean el esquema y los usuarios semilla (\texttt{ROLE\_USER} y
+\texttt{ROLE\_ADMIN}, con contrase\~nas cifradas con BCrypt) de forma autom\'atica en
+el primer arranque, sin intervenci\'on manual.
+
+\section{Conclusiones}
+El servicio implementado satisface los cinco requisitos funcionales exigidos con una
+arquitectura por capas verificable, un contrato de respuesta uniforme, y controles de
+seguridad alineados con las recomendaciones de OWASP \cite{owasp2021}.
+
+\bibliographystyle{plain}
+\bibliography{referencias}
+
+\end{document}
